@@ -500,7 +500,7 @@ fixB <- function(B, Phi = NULL) {
 
     imax  = apply(abs(B), 2L, which.max)
     signs = ifelse(B[cbind(imax, seq_len(K))] >= 0, 1, -1)
-    B     = sweep(B, 2L, signs, `*`)
+    B     = sweep(B, 2L, signs, "*")
     Phi   = Phi * tcrossprod(signs)
 
     if (!is.null(colnames(B))) dimnames(Phi) = list(colnames(B), colnames(B))
