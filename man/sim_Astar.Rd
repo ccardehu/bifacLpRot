@@ -14,6 +14,7 @@ sim_Astar(
   n_simple = 3L,
   overlap = 2L,
   p_sparse = 1/3,
+  xload_damp = 1,
   seed = NULL
 )
 }
@@ -31,13 +32,16 @@ sim_Astar(
 \item{prop}{Logical; if TRUE, proportionality constraints are (approximately) satisfied.}
 
 \item{n_simple}{Minimum number of simple items per group factor, i.e.
-items that load on the general factor and on exactly one group factor.}
+items that load on the general factor and on exactly one group factor. Default 3L.}
 
 \item{overlap}{For type = "mix": number of items shared by each pair of
-adjacent blocks.}
+adjacent blocks. Default = 2L.}
 
 \item{p_sparse}{For type = "sparse": probability that a non-anchor group
-loading is non-zero.}
+loading is non-zero. Default = 1/3}
+
+\item{xload_damp}{Factor in \eqn{(0, 1]} that multiplies every cross-loading,
+i.e. every non-zero group loading other than the item's primary loading. Default = 1.0}
 
 \item{seed}{Optional integer seed.}
 }

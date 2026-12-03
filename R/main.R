@@ -407,21 +407,24 @@ print.bifacLpRot <- function(x, digits = 3L, cutoff = 0.01, colord = NULL, ...) 
 #' @param load_ceil Upper bound on Uniform distribution to generate random loadings. Default 2.0
 #' @param prop Logical; if TRUE, proportionality constraints are (approximately) satisfied.
 #' @param n_simple Minimum number of simple items per group factor, i.e.
-#'   items that load on the general factor and on exactly one group factor.
+#'   items that load on the general factor and on exactly one group factor. Default 3L.
 #' @param overlap For type = "mix": number of items shared by each pair of
-#'   adjacent blocks.
+#'   adjacent blocks. Default = 2L.
 #' @param p_sparse For type = "sparse": probability that a non-anchor group
-#'   loading is non-zero.
+#'   loading is non-zero. Default = 1/3
+#' @param xload_damp Factor in \eqn{(0, 1]} that multiplies every cross-loading,
+#'   i.e. every non-zero group loading other than the item's primary loading. Default = 1.0
 #' @param seed Optional integer seed.
 #' @return A J x K loading matrix; column 1 is the general factor.
 #' @export
 sim_Astar <- function(J, K, type = c("sparse", "cluster", "mix"),
                       load_floor = 0.0, load_ceil = 2.0,
                       prop = FALSE, n_simple = 3L, overlap = 2L,
-                      p_sparse = 1/3, seed = NULL) {
+                      p_sparse = 1/3, xload_damp = 1, seed = NULL) {
     type = match.arg(type)
     G = K - 1L  # number of group factors
-    stopifnot(K >= 2, n_simple >= 1, J >= n_simple * G)
+    stopifnot(K >= 2, n_simple >= 1, J >= n_simple * G,
+              xload_damp > 0, xload_damp <= 1)
     if (!is.null(seed)) set.seed(seed)
 
     gen_rng = if (prop) c(0.5*load_ceil, load_ceil) else c(load_floor, load_ceil)
@@ -459,6 +462,21 @@ sim_Astar <- function(J, K, type = c("sparse", "cluster", "mix"),
     A = matrix(0, J, K)
     A[, 1] = stats::runif(J, gen_rng[1], gen_rng[2])
     A[, -1][S] = stats::runif(sum(S), grp_rng[1], grp_rng[2])
+
+    # Damp cross-loadings ----
+    if (xload_damp < 1) {
+        if (type == "sparse") {
+            Ag   = A[, -1, drop = FALSE]
+            home = max.col(Ag, ties.method = "first")
+        } else {
+            home = findInterval(seq_len(J), cuts, left.open = TRUE)
+        }
+        primary = matrix(FALSE, J, G)
+        primary[cbind(seq_len(J), home)] = TRUE
+        cross = S & !primary
+        A[, -1][cross] = A[, -1][cross] * xload_damp
+    }
+
     colnames(A) = c("GF", paste0("SF",1:G))
     rownames(A) = paste0("Y",1:J)
     A
