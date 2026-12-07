@@ -439,14 +439,20 @@ sim_Astar <- function(J, K, type = c("sparse", "cluster", "mix"),
         rest = setdiff(seq_len(J), anchors)
         S[rest, ] = stats::rbinom(length(rest) * G, 1, p_sparse) == 1
     } else {
-        # Contiguous blocks; for "mix", adjacent blocks share `overlap` items
+        # Contiguous home blocks
         cuts = round(seq(0, J, length.out = G + 1))
-        ext_lo = if (type == "mix") ceiling(overlap / 2) else 0L
-        ext_hi = if (type == "mix") floor(overlap / 2)   else 0L
-        for (g in seq_len(G)) {
-            lo = max(1L, cuts[g] + 1L - if (g > 1) ext_lo else 0L)
-            hi = min(J,  cuts[g + 1]  + if (g < G) ext_hi else 0L)
-            S[lo:hi, g] = TRUE
+        home = findInterval(seq_len(J), cuts, left.open = TRUE)
+        S[cbind(seq_len(J), home)] = TRUE
+
+        if (type == "mix" && overlap > 0L) {
+            n_up  = ceiling(overlap / 2)
+            n_dn  = floor(overlap / 2)
+            pairs = if (G > 2L) seq_len(G) else seq_len(G - 1L)
+            for (g in pairs) {
+                h = g %% G + 1L
+                S[utils::tail(which(home == g), n_up), h] = TRUE
+                S[utils::head(which(home == h), n_dn), g] = TRUE
+            }
         }
     }
 
@@ -465,12 +471,7 @@ sim_Astar <- function(J, K, type = c("sparse", "cluster", "mix"),
 
     # Damp cross-loadings ----
     if (xload_damp < 1) {
-        if (type == "sparse") {
-            Ag   = A[, -1, drop = FALSE]
-            home = max.col(Ag, ties.method = "first")
-        } else {
-            home = findInterval(seq_len(J), cuts, left.open = TRUE)
-        }
+        if (type == "sparse") home = max.col(A[, -1, drop = FALSE], ties.method = "first")
         primary = matrix(FALSE, J, G)
         primary[cbind(seq_len(J), home)] = TRUE
         cross = S & !primary
