@@ -90,7 +90,7 @@ bifactorLp <- function(A, Phi = NULL, B_start = NULL, Phi_start = NULL,
                        rho = 10, t = 1e-3,
                        maxit_ou = 4e3, maxit_in = 4e2, maxit_bt = 2e1,
                        orthogonal = FALSE,
-                       tol1 = 1e-5, tol2 = 1e-5, tol3 = 1e-5,
+                       tol1 = 1e-6, tol2 = 1e-6, tol3 = 1e-6,
                        verbose = FALSE, v_every = 10L,
                        c1 = 10, c2 = 0.25, p = 1, rho_max = 1e8, delta = 0.1,
                        nstart = 0L, seed = NULL, ncores = 1) {

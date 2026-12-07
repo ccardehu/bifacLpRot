@@ -387,13 +387,12 @@ Rcpp::List ALM_cpp(Rcpp::Nullable<arma::mat> A0_,
     // int NJ = B.n_rows * (B.n_rows + 1)/2;
 
     // const arma::mat Kpq = commutation_matrix(B.n_rows, B.n_cols);
-    const arma::mat AAt = A0 * Phi0 * A0.t();
-    double outn = Qp(B,p);
-    // double froAAt = arma::norm(AAt,"fro");
 
-    if (verbose) {
-        Rcpp::Rcout << "\n Qp(B) (iter: 0): " << std::fixed << std::setprecision(3) << outn;
-    }
+    double outn = Qp(B,p);
+    if (verbose) Rcpp::Rcout << "\n Qp(B) (iter: 0): " << std::fixed << std::setprecision(3) << outn;
+
+    const arma::mat AAt = A0 * Phi0 * A0.t();
+    // double froAAt = arma::norm(AAt,"fro");
 
     int i = 0, bt_fails = 0;
     double critR1 = 0, stopC1 = 0;
