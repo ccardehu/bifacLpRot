@@ -25,9 +25,9 @@ output_bifacLp = function(res, A, p, orthogonal, call) {
 #' @param maxit_in Maximum inner iterations. Default 400.
 #' @param maxit_bt Maximum back-tracking iterations. Default 20.
 #' @param orthogonal Logical; if TRUE, constrains factors to be orthogonal. Default FALSE.
-#' @param tol1 Convergence tol. for avg. successive parameter change (outer loop). Default 1e-5.
-#' @param tol2 Convergence tol. for absolute constraint violation check. Default 1e-5.
-#' @param tol3 Convergence tol. for successive parameter change (inner loop). Default 1e-5.
+#' @param tol1 Convergence tol. for avg. successive parameter change (outer loop). Default 1e-6.
+#' @param tol2 Convergence tol. for absolute constraint violation check. Default 1e-6.
+#' @param tol3 Convergence tol. for successive parameter change (inner loop). Default 1e-6.
 #' @param verbose Logical; print progress. Default FALSE.
 #' @param v_every Print frequency (every v_every outer iterations). Default 10.
 #' @param c1 Multiplicative factor for rho increase (must be > 1). Default 10.
@@ -35,6 +35,9 @@ output_bifacLp = function(res, A, p, orthogonal, call) {
 #' @param p Exponent in Qp (must be in (0,1]). Closed form solutions for 1/2, 2/3, 1. Default 1.
 #' @param rho_max Maximum value for the penalty parameter. Default 1e8.
 #' @param delta Gap in back-tracking step (must be in (0,1)). Default 0.1.
+#' @param iter_warm Number of initial outer iterations that use the closed-form proximal
+#'   operator of the smallest p' in \{1/2, 2/3, 1\} with p' >= p, before switching to the
+#'   bisection prox for p. Ignored when p has a closed form. Default 0.
 #' @param nstart Number of random starts. Default 0 (no random restarts).
 #'   When \code{nstart > 0}, each start uses a random orthogonal rotation of group-block in \code{A}
 #'   and the solution with the smallest objective value is returned.
@@ -93,7 +96,7 @@ bifactorLp <- function(A, Phi = NULL, B_start = NULL, Phi_start = NULL,
                        tol1 = 1e-6, tol2 = 1e-6, tol3 = 1e-6,
                        verbose = FALSE, v_every = 10L,
                        c1 = 10, c2 = 0.25, p = 1, rho_max = 1e8, delta = 0.1,
-                       nstart = 0L, seed = NULL, ncores = 1) {
+                       iter_warm = 0L, nstart = 0L, seed = NULL, ncores = 1) {
 
     # Input validation ----
     if(is.null(A)) stop("Factor loading matrix A must be included.")
@@ -106,6 +109,7 @@ bifactorLp <- function(A, Phi = NULL, B_start = NULL, Phi_start = NULL,
     maxit_in = as.integer(maxit_in)
     maxit_bt = as.integer(maxit_bt)
     v_every = as.integer(v_every)
+    iter_warm = as.integer(iter_warm)
     nstart = as.integer(nstart)
     if (nstart < 0L) stop("nstart must be >= 0")
     cl = match.call()
@@ -153,7 +157,8 @@ bifactorLp <- function(A, Phi = NULL, B_start = NULL, Phi_start = NULL,
             c2 = c2,
             p = p,
             rho_max = rho_max,
-            delta = delta
+            delta = delta,
+            iter_warm = iter_warm
         )
         result$nstart = 0L
         return(output_bifacLp(result, A, p, orthogonal, cl))
@@ -222,7 +227,8 @@ bifactorLp <- function(A, Phi = NULL, B_start = NULL, Phi_start = NULL,
                 c2 = c2,
                 p = p,
                 rho_max = rho_max,
-                delta = delta
+                delta = delta,
+                iter_warm = iter_warm
             )
         },
         error = function(e) {
@@ -439,20 +445,14 @@ sim_Astar <- function(J, K, type = c("sparse", "cluster", "mix"),
         rest = setdiff(seq_len(J), anchors)
         S[rest, ] = stats::rbinom(length(rest) * G, 1, p_sparse) == 1
     } else {
-        # Contiguous home blocks
+        # Contiguous blocks; for "mix", adjacent blocks share `overlap` items
         cuts = round(seq(0, J, length.out = G + 1))
-        home = findInterval(seq_len(J), cuts, left.open = TRUE)
-        S[cbind(seq_len(J), home)] = TRUE
-
-        if (type == "mix" && overlap > 0L) {
-            n_up  = ceiling(overlap / 2)
-            n_dn  = floor(overlap / 2)
-            pairs = if (G > 2L) seq_len(G) else seq_len(G - 1L)
-            for (g in pairs) {
-                h = g %% G + 1L
-                S[utils::tail(which(home == g), n_up), h] = TRUE
-                S[utils::head(which(home == h), n_dn), g] = TRUE
-            }
+        ext_lo = if (type == "mix") ceiling(overlap / 2) else 0L
+        ext_hi = if (type == "mix") floor(overlap / 2)   else 0L
+        for (g in seq_len(G)) {
+            lo = max(1L, cuts[g] + 1L - if (g > 1) ext_lo else 0L)
+            hi = min(J,  cuts[g + 1]  + if (g < G) ext_hi else 0L)
+            S[lo:hi, g] = TRUE
         }
     }
 
@@ -471,7 +471,12 @@ sim_Astar <- function(J, K, type = c("sparse", "cluster", "mix"),
 
     # Damp cross-loadings ----
     if (xload_damp < 1) {
-        if (type == "sparse") home = max.col(A[, -1, drop = FALSE], ties.method = "first")
+        if (type == "sparse") {
+            Ag   = A[, -1, drop = FALSE]
+            home = max.col(Ag, ties.method = "first")
+        } else {
+            home = findInterval(seq_len(J), cuts, left.open = TRUE)
+        }
         primary = matrix(FALSE, J, G)
         primary[cbind(seq_len(J), home)] = TRUE
         cross = S & !primary

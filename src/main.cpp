@@ -127,57 +127,82 @@ arma::mat prox_LpTwoThirds(arma::mat X, arma::vec lambda){
     return out % fix_mat;
 }
 
-arma::mat prox_LpGeneral(arma::mat X, arma::vec lambda, double p, double eps = 1e-6){
-    arma::mat lam_mat = arma::reshape(lambda, X.n_rows, X.n_cols);
-    arma::mat abs_X = arma::abs(X);
-    double exp_inv = 1.0 / (2.0 - p);
+// Proximal operator of x -> sum_k C_k |x_k|^p, 0 < p < 1, element-wise.
+// Bisection method of Liu & Lin (2024, J. Comput. Appl. Math. 447, 115897), Algorithm 1.
+// lambda holds C_k in the column-major order of X.
+// At |x_k| == tau_bar the prox is the set {0, sign(x_k) * rho}; this returns 0.
+arma::mat prox_LpGeneral(const arma::mat& X, const arma::vec& lambda,
+                         double p, double eps = 1e-6) {
+    if (!(p > 0.0 && p < 1.0)) Rcpp::stop("prox_LpGeneral: requires 0 < p < 1.");
+    if (lambda.n_elem != X.n_elem) Rcpp::stop("prox_LpGeneral: lambda needs one value per element of X.");
+    if (!(eps > 0.0)) Rcpp::stop("prox_LpGeneral: eps must be positive.");
 
-    // Threshold: tau_{C,p} = ((2-p) / (2(1-p))) * (2*C*(1-p))^{1/(2-p)}
-    arma::mat tau_mat = ((2.0 - p) / (2.0 * (1.0 - p))) *
-        arma::pow(2.0 * lam_mat * (1.0 - p), exp_inv);
+    const double e = 1.0 / (2.0 - p);
+    arma::mat out(arma::size(X), arma::fill::zeros);
 
-    // Mask: 1 where |x| > threshold, 0 otherwise (returns 0)
-    arma::mat fix_mat = arma::conv_to<arma::mat>::from(abs_X > tau_mat);
-
-    // Initialise bisection interval [a, b]
-    // a = (C*p*(1-p))^{1/(2-p)}  if |x| < C + 1
-    //     |x| - C                if |x| >= C + 1
-    arma::mat a_small = arma::pow(lam_mat * p * (1.0 - p), exp_inv);
-    arma::mat a_large = abs_X - lam_mat;
-    arma::mat use_large = arma::conv_to<arma::mat>::from(abs_X >= lam_mat + 1.0);
-    arma::mat a = (1.0 - use_large) % a_small + use_large % a_large;
-
-    // b = |x|
-    arma::mat b = abs_X;
-
-    // J'_tau(t) = t + C*p*t^{p-1} - |tau|
-    arma::mat Ja = a + lam_mat * p % arma::pow(a, p - 1.0) - abs_X;
-
-    // Fixed number of bisection iterations
-    // From Theorem 3.1: error < (C_max + 1) / 2^{n+1}
-    double max_lam = lam_mat.max();
-    int n_iter = std::max(1, (int)std::ceil(std::log2((max_lam + 1.0) / eps)));
-
-    // Bisection loop (all elements simultaneously)
-    arma::mat c(arma::size(X));
-    for (int iter = 0; iter < n_iter; iter++) {
-        c = (a + b) / 2.0;
-        arma::mat Jc = c + lam_mat * p % arma::pow(c, p - 1.0) - abs_X;
-
-        // Where Ja and Jc have opposite signs: root in [a, c] -> update b
-        // Otherwise: root in [c, b] -> update a
-        arma::mat move_left = arma::conv_to<arma::mat>::from((Ja % Jc) < 0.0);
-
-        b = move_left % c + (1.0 - move_left) % b;
-        a = (1.0 - move_left) % c + move_left % a;
-        Ja = (1.0 - move_left) % Jc + move_left % Ja;
-        arma::mat check = (b - a) / 2.0 ;
-        if(check.max() < eps) break;
+    // 1. Threshold, eq. (2.5): entries with |x| <= tau_bar map to 0 (no root-finding).
+    //    Keep the others, with their starting interval [a, b] for the largest root of
+    //    J'(t) = t + C p t^(p-1) - |x|:
+    //    Lemma 3.1: tau_tilde < root < |x|;  Lemma 3.2: |x| - C < root  if |x| >= C + 1.
+    std::vector<arma::uword> idx;
+    std::vector<double> a, b;
+    idx.reserve(X.n_elem); a.reserve(X.n_elem); b.reserve(X.n_elem);
+    double C_max = 0.0;
+    for (arma::uword k = 0; k < X.n_elem; ++k) {
+        const double C  = lambda[k];
+        const double ax = std::abs(X[k]);
+        const double tau_bar = (2.0 - p) / (2.0 * (1.0 - p)) * std::pow(2.0 * C * (1.0 - p), e);
+        if (ax <= tau_bar) continue;
+        idx.push_back(k);
+        a.push_back(ax < C + 1.0 ? std::pow(C * p * (1.0 - p), e) : ax - C);
+        b.push_back(ax);
+        C_max = std::max(C_max, C);
     }
-    c = (a + b) / 2.0;
+    if (idx.empty()) return out;
 
-    // Restore sign and zero out sub-threshold entries
-    return arma::sign(X) % c % fix_mat;
+    // 2. Bisection on all kept entries at once. J' < 0 on [a, root) and J' > 0 on (root, b],
+    //    so the sign of J'(c) alone picks the half (an exact zero at c keeps the root in [a, c]).
+    //    Iterations from Thm 3.1, error < (C + 1) / 2^(n+1); the count is finite, so the loop
+    //    also ends when eps is below the floating-point spacing of |x|.
+    const int n_iter = static_cast<int>(std::ceil(std::log2((C_max + 1.0) / eps)));
+    const std::size_t m = idx.size();
+    for (int n = 0; n < n_iter; ++n) {
+        double width = 0.0;
+        for (std::size_t j = 0; j < m; ++j) {
+            const arma::uword k = idx[j];
+            const double c  = 0.5 * (a[j] + b[j]);
+            const double Jc = c + lambda[k] * p * std::pow(c, p - 1.0) - std::abs(X[k]);
+            if (Jc < 0.0) a[j] = c; else b[j] = c;
+            width = std::max(width, b[j] - a[j]);
+        }
+        if (0.5 * width <= eps) break;        // stopping rule of Algorithm 1
+    }
+
+    // 3. Midpoint of the final interval, with the sign of x restored (eq. 2.3).
+    for (std::size_t j = 0; j < m; ++j)
+        out[idx[j]] = std::copysign(0.5 * (a[j] + b[j]), X[idx[j]]);
+    return out;
+}
+
+using ProxFun = std::function<arma::mat(arma::mat, arma::vec)>;
+inline bool same_p(double a, double b) { return std::abs(a - b) < 1e-10; }
+inline bool has_closed_prox(double p) {
+    return same_p(p, 1.0) || same_p(p, 2.0 / 3.0) || same_p(p, 0.5);
+}
+
+ProxFun make_prox(double p, double eps = 1e-6) {
+    if (same_p(p, 1.0))       return prox_LpOne;
+    if (same_p(p, 2.0 / 3.0)) return prox_LpTwoThirds;
+    if (same_p(p, 0.5))       return prox_LpOneHalf;
+    return [p, eps](arma::mat X, arma::vec lambda) {
+        return prox_LpGeneral(X, lambda, p, eps);
+    };
+}
+
+double p_ceiling(double p) {
+    if (p <= 0.5 + 1e-10)       return 0.5;
+    if (p <= 2.0 / 3.0 + 1e-10) return 2.0 / 3.0;
+    return 1.0;
 }
 
 void ProxL(arma::mat& R) {
@@ -217,10 +242,10 @@ void fixB_internal(arma::mat& B,
 //' @param B Loading matrix
 //' @export
 // [[Rcpp::export]]
-double kappa0 (arma::mat& B){
+ double kappa0 (arma::mat& B){
      arma::vec sv = arma::svd(B);
      return arma::min(sv)/arma::max(sv);
-}
+ }
 
 // [[Rcpp::export]]
 arma::vec freeR(arma::mat& R) {
@@ -231,7 +256,7 @@ arma::vec freeR(arma::mat& R) {
 bool bt4B(arma::mat& B, arma::mat& Bn, arma::mat& R, arma::mat& L,
           const arma::mat& AAt, double rho1,
           arma::mat& grad, double& t, double p,
-          const std::function<arma::mat(arma::mat, arma::vec)>& ProxB,
+          const ProxFun& ProxB,
           const int maxit_bt = 20, const double delta = 0.1) {
     const double t_entry = t;
     const double fx = obj2(B, R, L, AAt, rho1);
@@ -359,12 +384,14 @@ Rcpp::List ALM_cpp(Rcpp::Nullable<arma::mat> A0_,
                    bool verbose = true, int v_every = 10,
                    double c1 = 10, double c2 = 0.25,
                    double p = 1, const double rho_max = 1e8,
-                   const double delta = 0.1) {
+                   const double delta = 0.1,
+                   int iter_warm = 0) {
 
     // Input validation
     if (c1 <= 1.0) Rcpp::stop("Fix c1 argument, must be c1 > 1");
     if (c2 <= 0.0 || c2 >= 1.0) Rcpp::stop("Fix c2 argument, must be 0 < c2 < 1");
     if (p <= 0.0 || p > 1.0) Rcpp::stop("Fix p argument, must be 0 < p <= 1");
+    if (iter_warm < 0) Rcpp::stop("Fix iter_warm argument, must be iter_warm >= 0");
 
     // Initialization of B and Phi
     if(A0_.isNull()) Rcpp::stop("Initial matrix A0 is NULL");
@@ -397,19 +424,10 @@ Rcpp::List ALM_cpp(Rcpp::Nullable<arma::mat> A0_,
     int i = 0, bt_fails = 0;
     double critR1 = 0, stopC1 = 0;
 
-    // Protect against floating point in p
-    std::function<arma::mat(arma::mat, arma::vec)> ProxB;
-    if (std::abs(p - 1.0) < 1e-10) {
-        ProxB = prox_LpOne;
-    } else if (std::abs(p - 0.5) < 1e-10) {
-        ProxB = prox_LpOneHalf;
-    } else if (std::abs(p - 2.0/3.0) < 1e-10) {
-        ProxB = prox_LpTwoThirds;
-    } else {
-        ProxB = [p](arma::mat X, arma::vec lambda) {
-            return prox_LpGeneral(X, lambda, p, 1e-6);
-        };
-    }
+    const ProxFun prox_target = make_prox(p);
+    const double  p_warm      = has_closed_prox(p) ? p : p_ceiling(p);
+    if (has_closed_prox(p)) iter_warm = 0;
+    const ProxFun prox_warm   = make_prox(p_warm);
 
     // Tolerances:
     tol1 = std::max(tol1, std::sqrt(arma::datum::eps));
@@ -421,6 +439,9 @@ Rcpp::List ALM_cpp(Rcpp::Nullable<arma::mat> A0_,
     for (i = 0; i < maxit_ou; i++) {
         if (i % 10 == 0) Rcpp::checkUserInterrupt();
         // double tB = t , tR = t ;
+        const bool     warm  = i < iter_warm;
+        const double   p_cur = warm ? p_warm : p;
+        const ProxFun& ProxB = warm ? prox_warm : prox_target;
         arma::mat Bo = B;
         arma::mat Ro = R;
         arma::mat Phio = Ro * Ro.t();
@@ -433,7 +454,7 @@ Rcpp::List ALM_cpp(Rcpp::Nullable<arma::mat> A0_,
 
             // in-place backtracking fix for Bn
             arma::mat gradb = gradB(B, R, L, AAt, rho);
-            const bool okB = bt4B(B, Bn, R, L, AAt, rho, gradb, tB, p, ProxB, maxit_bt, delta);
+            const bool okB = bt4B(B, Bn, R, L, AAt, rho, gradb, tB, p_cur, ProxB, maxit_bt, delta);
 
             bool okR = true;
 
@@ -460,7 +481,7 @@ Rcpp::List ALM_cpp(Rcpp::Nullable<arma::mat> A0_,
         // L = arma::clamp(L, -Lmax, Lmax);
         // arma::uvec idL = arma::find(arma::abs(L) == Lmax);
         // L(idL).fill(0.0);
-        outn = Qp(B,p);
+        outn = Qp(B, p_cur);
 
         if (verbose && (i % v_every == 0)) {
             Rcpp::Rcout << "\r Qp(B) (outer iter: " << i+1 << "): " << std::fixed
@@ -471,24 +492,27 @@ Rcpp::List ALM_cpp(Rcpp::Nullable<arma::mat> A0_,
         stopC1 = (arma::accu(arma::square(B - Bo)) + critR1) / NP;
         double resid_new = arma::norm(AAt - B * Phi * B.t(), "fro");
 
-        if ((std::sqrt(stopC1) < tol1) && (resid_new < tol2)){
+        if (!warm && (std::sqrt(stopC1) < tol1) && (resid_new < tol2)){
             converged = true;
             break;
         }
 
-        // Adaptive rho update
-        double resid_old = arma::norm(AAt - Bo * Phio * Bo.t(), "fro");
-        if (resid_new > c2 * resid_old){
-            const double rho_new = std::min(rho * c1, rho_max);
-            tB *= rho / rho_new;
-            tR *= rho / rho_new;
-            rho = rho_new;
+        // Adaptive rho update; frozen during the warm phase so that rho (and the
+        // step sizes it rescales) is not inflated before the target prox takes over
+        if (!warm) {
+            const double resid_old = arma::norm(AAt - Bo * Phio * Bo.t(), "fro");
+            if (resid_new > c2 * resid_old) {
+                const double rho_new = std::min(rho * c1, rho_max);
+                tB *= rho / rho_new;
+                tR *= rho / rho_new;
+                rho = rho_new;
+            }
         }
         // rho = std::min(rho*c1, rho_max);
     }
 
-    // Final sign fix
     fixB_internal(B, Phi);
+    outn = Qp(B, p);
 
     if (verbose) {
         Rcpp::Rcout << "\r Qp(B) (outer iter: " << i+1 << "): " << std::fixed

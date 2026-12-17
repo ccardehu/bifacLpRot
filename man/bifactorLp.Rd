@@ -15,9 +15,9 @@ bifactorLp(
   maxit_in = 400,
   maxit_bt = 20,
   orthogonal = FALSE,
-  tol1 = 1e-05,
-  tol2 = 1e-05,
-  tol3 = 1e-05,
+  tol1 = 1e-06,
+  tol2 = 1e-06,
+  tol3 = 1e-06,
   verbose = FALSE,
   v_every = 10L,
   c1 = 10,
@@ -25,6 +25,7 @@ bifactorLp(
   p = 1,
   rho_max = 1e+08,
   delta = 0.1,
+  iter_warm = 0L,
   nstart = 0L,
   seed = NULL,
   ncores = 1
@@ -52,11 +53,11 @@ Ignored when \code{nstart > 1}.}
 
 \item{orthogonal}{Logical; if TRUE, constrains factors to be orthogonal. Default FALSE.}
 
-\item{tol1}{Convergence tol. for avg. successive parameter change (outer loop). Default 1e-5.}
+\item{tol1}{Convergence tol. for avg. successive parameter change (outer loop). Default 1e-6.}
 
-\item{tol2}{Convergence tol. for absolute constraint violation check. Default 1e-5.}
+\item{tol2}{Convergence tol. for absolute constraint violation check. Default 1e-6.}
 
-\item{tol3}{Convergence tol. for successive parameter change (inner loop). Default 1e-5.}
+\item{tol3}{Convergence tol. for successive parameter change (inner loop). Default 1e-6.}
 
 \item{verbose}{Logical; print progress. Default FALSE.}
 
@@ -71,6 +72,10 @@ Ignored when \code{nstart > 1}.}
 \item{rho_max}{Maximum value for the penalty parameter. Default 1e8.}
 
 \item{delta}{Gap in back-tracking step (must be in (0,1)). Default 0.1.}
+
+\item{iter_warm}{Number of initial outer iterations that use the closed-form proximal
+operator of the smallest p' in \{1/2, 2/3, 1\} with p' >= p, before switching to the
+bisection prox for p. Ignored when p has a closed form. Default 0.}
 
 \item{nstart}{Number of random starts. Default 0 (no random restarts).
 When \code{nstart > 0}, each start uses a random orthogonal rotation of group-block in \code{A}
